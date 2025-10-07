@@ -1,0 +1,114 @@
+References:
+https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/2.22/pdf/serving_models/Red_Hat_OpenShift_AI_Self-Managed-2.22-Serving_models-en-US.pdf
+
+1. Download the model from HF into a pvc
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: download-and-inspect-model
+  labels:
+    job-name: model-downloader-inspector
+spec:
+  # Do not retry on failure; we want to inspect the pod even if the job fails.
+  # We will rely on the main container's restartPolicy: Never, which is the default for Jobs.
+  backoffLimit: 0 
+  template:
+    spec:
+      serviceAccountName: default
+      restartPolicy: Never
+      
+      # 1. INIT CONTAINER: Downloads the model and exits successfully
+      initContainers:
+      - name: model-downloader
+        image: registry.access.redhat.com/ubi9/python-39
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+            echo "Starting init container to download model..."
+            pip install huggingface-hub
+            
+            MOUNT_PATH="/mnt/model-cache"
+            MODEL_DIR="${MOUNT_PATH}/qwen/qwen3-32b"
+            
+            mkdir -p $MODEL_DIR
+            
+            echo "Starting authenticated download of qwen/qwen3-32b..."
+            huggingface-cli download qwen/qwen3-32b \
+              --local-dir $MODEL_DIR \
+              --local-dir-use-symlinks False
+            
+            echo "Download complete. Init container exiting."
+
+        env:
+        - name: HF_TOKEN
+          value: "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" # <-- REPLACE THIS
+              
+        volumeMounts:
+        - name: model-cache-volume
+          mountPath: /mnt/model-cache
+
+      # 2. MAIN CONTAINER: Keeps the Pod running for inspection
+      containers:
+      - name: inspector-container
+        image: registry.access.redhat.com/ubi9/python-39 # Use the same UBI image for consistency
+        command: ["/bin/bash", "-c"]
+        # This command runs indefinitely, keeping the Pod "Running"
+        args: ["echo 'Pod ready for inspection. Run oc rsh to connect.'; sleep infinity"]
+
+        # Mount the PVC so you can inspect it
+        volumeMounts:
+        - name: model-cache-volume
+          mountPath: /mnt/model-cache
+      
+      volumes:
+      - name: model-cache-volume
+        persistentVolumeClaim:
+          claimName: model-cache-pvc
+
+2. oc process vllm-multinode-runtime-template -n redhat-ods-applications|oc apply -n antonio -f -
+
+oc get servingruntime
+NAME                     DISABLED   MODELTYPE   CONTAINERS         AGE
+gemmayarn                           vLLM        kserve-container   12d
+vllm-multinode-runtime              vLLM        kserve-container   8d
+
+
+3. Crete inference service using the new runtime vllm-multinode-runtime
+
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen32multi
+  namespace: antonio
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+    serving.kserve.io/autoscalerClass: external
+spec:
+  predictor:
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: vllm-multinode-runtime
+      storageUri: pvc://model-cache-pvc/qwen/qwen3-32b
+    workerSpec: 
+      tensorParallelSize: 1
+      pipelineParallelSize: 2
+
+4. Add it to the dashboard by adding a label
+
+oc label inferenceservice qwen32multi -n antonio opendatahub.io/dashboard=true
+
+5. Inference
+curl qwen32multi-predictor.antonio.svc.cluster.local/v1/models
+curl -X POST http://qwen32multi-predictor.antonio.svc.cluster.local/v1/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "qwen32multi",
+    "prompt": "Explain the theory of relativity in simple terms.",
+    "temperature": 0.7,
+    "max_tokens": 512,
+    "stop": null
+  }'
+
+
