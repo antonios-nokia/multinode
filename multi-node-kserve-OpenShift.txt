@@ -81,6 +81,8 @@ kind: InferenceService
 metadata:
   name: qwen32multi
   namespace: antonio
+  labels:
+    opendatahub.io/dashboard: "true"
   annotations:
     serving.kserve.io/deploymentMode: RawDeployment
     serving.kserve.io/autoscalerClass: external
@@ -91,15 +93,13 @@ spec:
         name: vLLM
       runtime: vllm-multinode-runtime
       storageUri: pvc://model-cache-pvc/qwen/qwen3-32b
+      args:
+      - --max-model-len=8192
     workerSpec: 
       tensorParallelSize: 1
       pipelineParallelSize: 2
 
-4. Add it to the dashboard by adding a label
-
-oc label inferenceservice qwen32multi -n antonio opendatahub.io/dashboard=true
-
-5. Inference
+4. Inference
 curl qwen32multi-predictor.antonio.svc.cluster.local/v1/models
 curl -X POST http://qwen32multi-predictor.antonio.svc.cluster.local/v1/completions \
   -H "Content-Type: application/json" \
@@ -110,5 +110,6 @@ curl -X POST http://qwen32multi-predictor.antonio.svc.cluster.local/v1/completio
     "max_tokens": 512,
     "stop": null
   }'
+
 
 
