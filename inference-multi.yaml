@@ -3,6 +3,8 @@ kind: InferenceService
 metadata:
   name: qwen32multi
   namespace: antonio
+  labels:
+    opendatahub.io/dashboard: true #model will be shown at the UI
   annotations:
     serving.kserve.io/deploymentMode: RawDeployment
     serving.kserve.io/autoscalerClass: none
@@ -13,6 +15,9 @@ spec:
         name: vLLM
       runtime: vllm-multinode-runtime
       storageUri: pvc://model-cache-pvc/qwen/qwen3-32b
+      args:
+      - --max-model-len=8192
     workerSpec: 
       tensorParallelSize: 1
+
       pipelineParallelSize: 2
